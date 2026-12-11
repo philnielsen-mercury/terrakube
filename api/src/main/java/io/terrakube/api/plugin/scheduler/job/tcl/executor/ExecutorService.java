@@ -32,6 +32,7 @@ import io.terrakube.api.plugin.scheduler.ExecutionLease;
 import io.terrakube.api.plugin.scheduler.ExecutionLeaseContext;
 import io.terrakube.api.plugin.token.dynamic.DynamicCredentialsException;
 import io.terrakube.api.plugin.token.dynamic.DynamicCredentialsService;
+import io.terrakube.api.plugin.token.dynamic.TfcAwsCredentials;
 import io.terrakube.api.plugin.vcs.TokenService;
 import io.terrakube.api.plugin.vcs.provider.exception.VcsTokenAcquisitionException;
 import io.terrakube.api.repository.AddressRepository;
@@ -188,7 +189,7 @@ public class ExecutorService {
         environmentVariables.put("organizationName", job.getOrganization().getName());
         splitWorkspaceVariablesByCategory(job, terraformVariables, environmentVariables);
 
-        environmentVariables = loadOtherEnvironmentVariables(job, flow, environmentVariables);
+        environmentVariables = loadOtherEnvironmentVariables(job, flow, environmentVariables, executorContext);
         terraformVariables = loadOtherTerraformVariables(job, flow, terraformVariables);
 
         if (job.getEncryptedVariables() != null) {
@@ -652,7 +653,7 @@ public class ExecutorService {
     }
 
     private HashMap<String, String> loadOtherEnvironmentVariables(Job job, Flow flow,
-            HashMap<String, String> workspaceEnvVariables) throws ExecutionException {
+            HashMap<String, String> workspaceEnvVariables, ExecutorContext executorContext) throws ExecutionException {
         if (flow.getInputsEnv() != null
                 || (flow.getImportCommands() != null && flow.getImportCommands().getInputsEnv() != null)) {
             if (flow.getImportCommands() != null && flow.getImportCommands().getInputsEnv() != null) {
@@ -672,7 +673,13 @@ public class ExecutorService {
             workspaceEnvVariables = loadDefault(job, Category.ENV, workspaceEnvVariables);
         }
 
-        boolean dynamicCredentials = DYNAMIC_CREDENTIALS_FLAGS.stream()
+        Set<String> awsTags;
+        try {
+            awsTags = TfcAwsCredentials.enabledTags(workspaceEnvVariables);
+        } catch (DynamicCredentialsException e) {
+            throw new ExecutionException(e.getMessage(), e);
+        }
+        boolean dynamicCredentials = !awsTags.isEmpty() || DYNAMIC_CREDENTIALS_FLAGS.stream()
                 .anyMatch(workspaceEnvVariables::containsKey);
         // Null when run-phase credentials are disabled globally or no dynamic credential provider is enabled.
         String runPhase = dynamicCredentials ? dynamicCredentialsService.runPhase(job, flow) : null;
@@ -696,7 +703,15 @@ public class ExecutorService {
                         workspaceEnvVariables, runPhase);
             }
 
-            if (workspaceEnvVariables.containsKey("ENABLE_DYNAMIC_CREDENTIALS_AWS")) {
+            if (!awsTags.isEmpty()) {
+                executorContext.setAwsProviderIdentities(dynamicCredentialsService.generateTfcAwsCredentials(
+                        job, workspaceEnvVariables, awsTags, runPhase));
+                // In multi-provider mode the SDK must read each provider's selected shared config.
+                if (workspaceEnvVariables.remove("ENABLE_DYNAMIC_CREDENTIALS_AWS") != null) {
+                    workspaceEnvVariables.remove("AWS_ROLE_ARN");
+                    workspaceEnvVariables.remove("AWS_WEB_IDENTITY_TOKEN_FILE");
+                }
+            } else if (workspaceEnvVariables.containsKey("ENABLE_DYNAMIC_CREDENTIALS_AWS")) {
                 workspaceEnvVariables = dynamicCredentialsService.generateDynamicCredentialsAws(job, workspaceEnvVariables,
                         runPhase);
             }

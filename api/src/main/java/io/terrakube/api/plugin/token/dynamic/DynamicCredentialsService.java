@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jsonwebtoken.Jwts;
+import io.terrakube.common.credentials.AwsWebIdentity;
 import lombok.extern.slf4j.Slf4j;
 import reactor.core.Exceptions;
 import org.apache.commons.io.FileUtils;
@@ -377,6 +378,34 @@ public class DynamicCredentialsService {
             log.error(e.getMessage());
             return "";
         }
+    }
+
+    @Transactional
+    public Map<String, AwsWebIdentity> generateTfcAwsCredentials(Job job, HashMap<String, String> env,
+            Set<String> tags, String runPhase) {
+        String phase = normalizeRunPhase(runPhase);
+        Map<String, Object> claims = Boolean.parseBoolean(env.get("ENABLE_AWS_SESSION_TAGS"))
+                ? Map.of("https://aws.amazon.com/tags", buildAwsSessionTags(job, phase)) : null;
+        Map<String, AwsWebIdentity> identities = new LinkedHashMap<>();
+        for (String tag : tags) {
+            TfcAwsCredentials config = TfcAwsCredentials.resolve(env, tag, phase);
+            String token = generateJwt(job, config.audience(), claims, phase, true);
+            if (token.isEmpty()) {
+                throw new DynamicCredentialsException("Could not sign AWS workload identity token");
+            }
+            identities.put(tag, new AwsWebIdentity(config.roleArn(), token));
+        }
+        if (!tags.contains("") && env.containsKey("ENABLE_DYNAMIC_CREDENTIALS_AWS")) {
+            // A workspace can keep its existing native default provider while adding tagged aliases.
+            var legacy = generateDynamicCredentialsAws(job, new HashMap<>(env), phase);
+            String role = legacy.get("AWS_ROLE_ARN");
+            String token = legacy.get("TERRAKUBE_AWS_CREDENTIALS_FILE");
+            if (role == null || role.isBlank() || token == null || token.isBlank()) {
+                throw new DynamicCredentialsException("Missing AWS role or token for the default provider");
+            }
+            identities.put("", new AwsWebIdentity(role, token));
+        }
+        return identities;
     }
 
     @Transactional
