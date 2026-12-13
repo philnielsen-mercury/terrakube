@@ -874,6 +874,33 @@ public class SetupWorkspaceTest {
     }
 
     @Test
+    public void removesPartiallyPreparedWorkspaceWhenExtractionFails() throws Exception {
+        HttpServer server = startServer(200, Files.readAllBytes(Path.of(terraformTarGz())), null, null, null);
+        try {
+            TerraformJob job = httpTarGzJob(server);
+            AtomicReference<Path> attempted = new AtomicReference<>();
+            TarGzArchiver archiver = new TarGzArchiver() {
+                @Override
+                public void extract(java.io.InputStream in, String destination) throws IOException {
+                    try (in) {
+                        attempted.set(Path.of(destination));
+                        Files.writeString(attempted.get().resolve("partial"), "unfinished checkout");
+                        throw new IOException("extract failed");
+                    }
+                }
+            };
+            SetupWorkspaceImpl setup = new SetupWorkspaceImpl(new NoopWorkspaceSecurity(), false,
+                    new NoopTerraformExecutor(), "http://127.0.0.1:" + server.getAddress().getPort(),
+                    terrakubeClient(job.getSource()), archiver);
+            WorkspaceException failure = Assertions.assertThrows(WorkspaceException.class, () -> setup.prepareWorkspace(job));
+            Assertions.assertEquals("extract failed", failure.getCause().getMessage());
+            Assertions.assertFalse(Files.exists(attempted.get()));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     public void reportsFailureonBadTarGz() throws Exception {
         HttpServer server = startServer(404, new byte[0], null, null, null);
         try {
