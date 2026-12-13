@@ -88,8 +88,9 @@ public class SetupWorkspaceImpl implements SetupWorkspace {
 
     @Override
     public File prepareWorkspace(TerraformJob terraformJob) throws WorkspaceException {
+        File workspaceCloneFolder = null;
         try {
-            File workspaceCloneFolder = setupWorkspaceDirectory(terraformJob.getOrganizationId(),
+            workspaceCloneFolder = setupWorkspaceDirectory(terraformJob.getOrganizationId(),
                     terraformJob.getWorkspaceId());
             if ("policyEvaluation".equals(terraformJob.getType())) {
                 log.info("policyEvaluation job detected: bypassing workspace git clone and tar.gz download (headless compliance evaluation)");
@@ -126,6 +127,14 @@ public class SetupWorkspaceImpl implements SetupWorkspace {
             }
             return workspaceCloneFolder;
         } catch (Exception e) {
+            // The caller only knows the clone path after a successful return.
+            if (workspaceCloneFolder != null) {
+                try {
+                    FileUtils.deleteDirectory(workspaceCloneFolder);
+                } catch (IOException cleanupFailure) {
+                    e.addSuppressed(cleanupFailure);
+                }
+            }
             throw new WorkspaceException(e);
         }
     }
